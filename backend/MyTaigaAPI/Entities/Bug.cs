@@ -7,7 +7,9 @@ public partial class Bug
 {
     public long BugId { get; set; }
 
-    public long TaskId { get; set; }
+    public long ProjectId { get; set; }
+
+    public long? TaskId { get; set; }
 
     public long ReporterId { get; set; }
 
@@ -18,6 +20,8 @@ public partial class Bug
     public string Description { get; set; } = null!;
 
     public string? Environment { get; set; }
+
+    public DateOnly? DueDate { get; set; }
 
     public string Severity { get; set; } = null!;
 
@@ -35,5 +39,11 @@ public partial class Bug
 
     public virtual User Reporter { get; set; } = null!;
 
-    public virtual Task Task { get; set; } = null!;
+    public virtual Project Project { get; set; } = null!;
+
+    public virtual Task? Task { get; set; }
+
+    public virtual ICollection<BugAttachment> Attachments { get; set; } = new List<BugAttachment>();
+
+    public virtual ICollection<BugComment> Comments { get; set; } = new List<BugComment>();
 }

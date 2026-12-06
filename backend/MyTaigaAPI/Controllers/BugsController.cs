@@ -15,8 +15,13 @@ public class BugsController(ScrumbanDbContext db) : ControllerBase
     private long UserId=>long.Parse(User.FindFirst("sub")!.Value);
     private ObjectResult Reply(int code,string message,object? data=null)=>StatusCode(code,new{success=code<400,message,data});
     private static DateTime? Utc(DateTime? value)=>value.HasValue?DateTime.SpecifyKind(value.Value,DateTimeKind.Utc):null;
+    private static string AvatarCode(string name)
+    {
+        var parts=name.Split(' ',StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries);
+        return parts.Length==0?"?":string.Concat(parts.TakeLast(2).Select(part=>char.ToUpperInvariant(part[0])));
+    }
     private static object Details(Bug b)=>new
-    {b.BugId,b.TaskId,b.ReporterId,b.AssigneeId,b.Title,b.Description,b.Environment,b.Severity,b.Priority,b.Status,
+    {b.BugId,b.ProjectId,b.TaskId,b.ReporterId,b.AssigneeId,b.Title,b.Description,b.Environment,b.DueDate,b.Severity,b.Priority,b.Status,
         createdAt=Utc(b.CreatedAt),updatedAt=Utc(b.UpdatedAt),resolvedAt=Utc(b.ResolvedAt)};
     private async Task<int> Access(long projectId,bool write,CancellationToken ct)
     {
@@ -34,22 +39,33 @@ public class BugsController(ScrumbanDbContext db) : ControllerBase
         userId.HasValue?db.ProjectMembers.AnyAsync(m=>m.ProjectId==projectId&&m.UserId==userId&&m.User.Status==1,ct):System.Threading.Tasks.Task.FromResult(true);
 
     [HttpPost("api/v1/bugs")]
-    public Task<IActionResult> Create(BugCreateRequest request,CancellationToken ct)=>CreateCore(request.TaskId,request,ct);
-    [HttpPost("api/v1/tasks/{taskId:long}/bugs")]
-    public Task<IActionResult> CreateForTask(long taskId,BugUpdateRequest request,CancellationToken ct)=>CreateCore(taskId,request,ct);
-    private async Task<IActionResult> CreateCore(long taskId,BugUpdateRequest request,CancellationToken ct)
+    public async Task<IActionResult> Create(BugCreateRequest request,CancellationToken ct)
     {
-        if(taskId<=0)return Reply(400,"Mã Task không hợp lệ.");
-        if(string.IsNullOrWhiteSpace(request.Title)||string.IsNullOrWhiteSpace(request.Description))return Reply(400,"Tiêu đề và bước tái hiện không được trống.");
-        var projectId=await db.Tasks.Where(t=>t.TaskId==taskId).Select(t=>(long?)t.ProjectId).SingleOrDefaultAsync(ct);
+        if(!request.TaskId.HasValue)return Reply(400,"Khi không gắn Task, hãy tạo Bug qua API của project.");
+        var projectId=await db.Tasks.Where(t=>t.TaskId==request.TaskId).Select(t=>(long?)t.ProjectId).SingleOrDefaultAsync(ct);
         if(!projectId.HasValue)return Reply(404,"Không tìm thấy Task.");
+        return await CreateCore(projectId.Value,request.TaskId,request,ct);
+    }
+    [HttpPost("api/v1/projects/{projectId:long}/bugs")]
+    public Task<IActionResult> CreateForProject(long projectId,BugCreateRequest request,CancellationToken ct)=>CreateCore(projectId,request.TaskId,request,ct);
+    [HttpPost("api/v1/tasks/{taskId:long}/bugs")]
+    public async Task<IActionResult> CreateForTask(long taskId,BugUpdateRequest request,CancellationToken ct)
+    {
+        var projectId=await db.Tasks.Where(t=>t.TaskId==taskId).Select(t=>(long?)t.ProjectId).SingleOrDefaultAsync(ct);
+        return !projectId.HasValue?Reply(404,"Không tìm thấy Task."):await CreateCore(projectId.Value,taskId,request,ct);
+    }
+    private async Task<IActionResult> CreateCore(long projectId,long? taskId,BugUpdateRequest request,CancellationToken ct)
+    {
+        if(projectId<=0)return Reply(400,"Mã dự án không hợp lệ.");
+        if(string.IsNullOrWhiteSpace(request.Title)||string.IsNullOrWhiteSpace(request.Description))return Reply(400,"Tiêu đề và các bước thực hiện không được trống.");
         await using var tx=await db.Database.BeginTransactionAsync(ct);
-        var access=await Access(projectId.Value,true,ct);if(access!=200)return Denied(access);
-        if(!await db.Tasks.AnyAsync(t=>t.TaskId==taskId&&t.ProjectId==projectId,ct))return Reply(404,"Không tìm thấy Task.");
-        var bug=new Bug{TaskId=taskId,ReporterId=UserId,Title=request.Title.Trim(),Description=request.Description.Trim(),
-            Environment=request.Environment?.Trim(),Severity=request.Severity,Priority=request.Priority,Status="OPEN",CreatedAt=DateTime.UtcNow};
+        var access=await Access(projectId,true,ct);if(access!=200)return Denied(access);
+        if(taskId.HasValue&&!await db.Tasks.AnyAsync(t=>t.TaskId==taskId.Value&&t.ProjectId==projectId,ct))return Reply(404,"Task không tồn tại hoặc không thuộc dự án.");
+        var bug=new Bug{ProjectId=projectId,TaskId=taskId,ReporterId=UserId,Title=request.Title.Trim(),Description=request.Description.Trim(),
+            Environment=request.Environment?.Trim(),DueDate=request.DueDate,
+            Severity=request.Severity,Priority=request.Priority,Status="NEW",CreatedAt=DateTime.UtcNow};
         db.Bugs.Add(bug);await db.SaveChangesAsync(ct);
-        Log(projectId.Value,bug.BugId,"BUG_CREATED","Báo cáo Bug mới.");
+        Log(projectId,bug.BugId,"BUG_CREATED","Báo cáo Bug mới.");
         var managers=await db.ProjectMembers.Where(m=>m.ProjectId==projectId&&m.Role.RoleName=="MANAGER"&&m.UserId!=UserId&&m.User.Status==1)
             .Select(m=>m.UserId).ToListAsync(ct);
         foreach(var manager in managers)Notify(manager,bug,"BUG_CREATED","Bug mới được báo cáo");
@@ -65,12 +81,12 @@ public class BugsController(ScrumbanDbContext db) : ControllerBase
         [FromQuery,Range(1,int.MaxValue)]int page=1,[FromQuery,Range(1,100)]int pageSize=20,CancellationToken ct=default)
     {
         var access=await Access(projectId,false,ct);if(access!=200)return Denied(access);
-        if(status is not null&&!new[]{"OPEN","IN_PROGRESS","RESOLVED","CLOSED","REOPENED"}.Contains(status))return Reply(400,"Trạng thái không hợp lệ.");
+        if(status is not null&&!new[]{"NEW","IN_PROGRESS","RESOLVED","CLOSED"}.Contains(status))return Reply(400,"Trạng thái không hợp lệ.");
         if(severity is not null&&!new[]{"TRIVIAL","MINOR","MAJOR","BLOCKER"}.Contains(severity))return Reply(400,"Severity không hợp lệ.");
         if(priority is not null&&!new[]{"LOW","MEDIUM","HIGH","CRITICAL"}.Contains(priority))return Reply(400,"Priority không hợp lệ.");
         if(assigneeId.HasValue&&!await db.ProjectMembers.AnyAsync(m=>m.ProjectId==projectId&&m.UserId==assigneeId,ct))return Reply(404,"Người thực hiện không thuộc dự án.");
         if(taskId.HasValue&&!await db.Tasks.AnyAsync(t=>t.ProjectId==projectId&&t.TaskId==taskId,ct))return Reply(404,"Task không thuộc dự án.");
-        var query=db.Bugs.AsNoTracking().Where(b=>b.Task.ProjectId==projectId);
+        var query=db.Bugs.AsNoTracking().Where(b=>b.ProjectId==projectId);
         if(status is not null)query=query.Where(b=>b.Status==status);
         if(severity is not null)query=query.Where(b=>b.Severity==severity);
         if(priority is not null)query=query.Where(b=>b.Priority==priority);
@@ -88,23 +104,31 @@ public class BugsController(ScrumbanDbContext db) : ControllerBase
         if(bugId<=0)return Reply(400,"Mã Bug không hợp lệ.");
         var bug=await db.Bugs.AsNoTracking().Include(b=>b.Task).SingleOrDefaultAsync(b=>b.BugId==bugId,ct);
         if(bug is null)return Reply(404,"Không tìm thấy Bug.");
-        var access=await Access(bug.Task.ProjectId,false,ct);if(access!=200)return Denied(access);
-        var comments=db.Comments.AsNoTracking().Where(c=>c.TaskId==bug.TaskId);
+        var access=await Access(bug.ProjectId,false,ct);if(access!=200)return Denied(access);
+        var comments=db.BugComments.AsNoTracking().Where(c=>c.BugId==bugId);
         var commentCount=await comments.CountAsync(ct);
-        var commentRows=await comments.OrderByDescending(c=>c.CreatedAt).ThenByDescending(c=>c.CommentId).Take(20)
-            .Select(c=>new{c.CommentId,c.UserId,c.Content,c.CreatedAt,c.UpdatedAt}).ToListAsync(ct);
-        var files=db.Attachments.AsNoTracking().Where(a=>a.TaskId==bug.TaskId);
+        var commentRows=await comments.Include(c=>c.User).OrderByDescending(c=>c.CreatedAt).ThenByDescending(c=>c.BugCommentId).Take(20).ToListAsync(ct);
+        var files=bug.TaskId.HasValue
+            ?db.Attachments.AsNoTracking().Where(a=>a.TaskId==bug.TaskId.Value)
+            :db.Attachments.AsNoTracking().Where(_=>false);
         var fileCount=await files.CountAsync(ct);
         var fileRows=await files.OrderByDescending(a=>a.UploadedAt).ThenByDescending(a=>a.AttachmentId).Take(20)
             .Select(a=>new{a.AttachmentId,a.FileName,a.FileSize,a.UploadedBy,a.UploadedAt}).ToListAsync(ct);
-        var logs=db.ActivityLogs.AsNoTracking().Where(l=>l.ProjectId==bug.Task.ProjectId&&l.EntityType=="BUG"&&l.EntityId==bugId);
+        var logs=db.ActivityLogs.AsNoTracking().Where(l=>l.ProjectId==bug.ProjectId&&l.EntityType=="BUG"&&l.EntityId==bugId);
         var logCount=await logs.CountAsync(ct);
         var logRows=await logs.OrderByDescending(l=>l.CreatedAt).ThenByDescending(l=>l.ActivityLogId).Take(50).ToListAsync(ct);
+        var bugFiles=await db.BugAttachments.AsNoTracking().Where(a=>a.BugId==bugId)
+            .OrderByDescending(a=>a.UploadedAt).ThenByDescending(a=>a.BugAttachmentId).ToListAsync(ct);
         return Reply(200,"Lấy chi tiết Bug thành công.",new
         {
-            bug=Details(bug),task=new{bug.Task.TaskId,bug.Task.Title,bug.Task.Status,bug.Task.SprintId},
-            taskComments=new{total=commentCount,items=commentRows.Select(c=>new{c.CommentId,c.UserId,c.Content,createdAt=Utc(c.CreatedAt),updatedAt=Utc(c.UpdatedAt)})},
+            bug=Details(bug),task=bug.Task is null?null:new{bug.Task.TaskId,bug.Task.Title,bug.Task.Status,bug.Task.SprintId},
+            bugComments=new{total=commentCount,items=commentRows.Select(c=>new{c.BugCommentId,c.UserId,authorName=c.User.FullName,
+                authorAvatarCode=AvatarCode(c.User.FullName),authorRole="Thành viên",c.Content,isEditable=c.UserId==UserId,
+                createdAt=Utc(c.CreatedAt),updatedAt=Utc(c.UpdatedAt)})},
+            taskComments=new{total=0,items=Array.Empty<object>()},
             taskAttachments=new{total=fileCount,items=fileRows.Select(a=>new{a.AttachmentId,a.FileName,a.FileSize,a.UploadedBy,uploadedAt=Utc(a.UploadedAt)})},
+            bugAttachments=new{total=bugFiles.Count,items=bugFiles.Select(a=>new{a.BugAttachmentId,a.BugId,a.FileName,a.FileSize,a.UploadedBy,
+                uploadedAt=Utc(a.UploadedAt),previewUrl=$"/api/v1/bug-attachments/{a.BugAttachmentId}/preview",downloadUrl=$"/api/v1/bug-attachments/{a.BugAttachmentId}/download"})},
             history=new{total=logCount,items=logRows.Select(l=>new{l.ActivityLogId,l.UserId,l.Action,l.Description,createdAt=Utc(l.CreatedAt)})}
         });
     }
@@ -125,15 +149,19 @@ public class BugsController(ScrumbanDbContext db) : ControllerBase
     {
         if(bugId<=0)return Reply(400,"Mã Bug không hợp lệ.");
         if(request is not null&&(string.IsNullOrWhiteSpace(request.Title)||string.IsNullOrWhiteSpace(request.Description)))return Reply(400,"Tiêu đề và mô tả không được trống.");
-        var projectId=await db.Bugs.Where(b=>b.BugId==bugId).Select(b=>(long?)b.Task.ProjectId).SingleOrDefaultAsync(ct);
+        var projectId=await db.Bugs.Where(b=>b.BugId==bugId).Select(b=>(long?)b.ProjectId).SingleOrDefaultAsync(ct);
         if(!projectId.HasValue)return Reply(404,"Không tìm thấy Bug.");
         await using var tx=await db.Database.BeginTransactionAsync(ct);
         var access=await Access(projectId.Value,true,ct);if(access!=200)return Denied(access);
         var bug=await db.Bugs.SingleOrDefaultAsync(b=>b.BugId==bugId,ct);if(bug is null)return Reply(404,"Không tìm thấy Bug.");
+        if(operation=="UPDATE"&&request!.TaskId.HasValue&&
+            !await db.Tasks.AnyAsync(t=>t.TaskId==request.TaskId.Value&&t.ProjectId==bug.ProjectId,ct))
+            return Reply(404,"Task không tồn tại hoặc không thuộc dự án.");
         var description=operation;
         if(operation=="DELETE")db.Bugs.Remove(bug);
         else if(operation=="UPDATE")
-        {bug.Title=request!.Title.Trim();bug.Description=request.Description.Trim();bug.Environment=request.Environment?.Trim();bug.Severity=request.Severity;bug.Priority=request.Priority;}
+        {bug.TaskId=request!.TaskId;bug.Title=request.Title.Trim();bug.Description=request.Description.Trim();
+            bug.Environment=request.Environment?.Trim();bug.DueDate=request.DueDate;bug.Severity=request.Severity;bug.Priority=request.Priority;}
         else if(operation=="PRIORITY")bug.Priority=value!;
         else if(operation=="ASSIGN")
         {
@@ -142,11 +170,8 @@ public class BugsController(ScrumbanDbContext db) : ControllerBase
         }
         else
         {
-            var allowed=bug.Status switch
-            {"OPEN"=>new[]{"IN_PROGRESS"},"IN_PROGRESS"=>new[]{"RESOLVED"},"RESOLVED"=>new[]{"CLOSED","REOPENED"},"CLOSED"=>new[]{"REOPENED"},"REOPENED"=>new[]{"IN_PROGRESS"},_=>Array.Empty<string>()};
-            if(!allowed.Contains(value!))return Reply(409,"Chuyển trạng thái không đúng workflow của Bug.");
-            if((value=="IN_PROGRESS"||value=="RESOLVED")&&!await ValidAssignee(projectId.Value,bug.AssigneeId,ct))
-                return Reply(409,"Cần giao lại Bug cho thành viên đang hoạt động.");
+            if(!new[]{"NEW","IN_PROGRESS","RESOLVED","CLOSED"}.Contains(value!))return Reply(400,"Trạng thái không hợp lệ.");
+            if(bug.Status==value)return Reply(409,"Trạng thái không thay đổi.");
             description=$"{bug.Status} -> {value}";bug.Status=value!;
         }
         bug.UpdatedAt=DateTime.UtcNow;Log(projectId.Value,bugId,operation=="STATUS"?"BUG_STATUS_CHANGED":"BUG_"+operation,description);

@@ -330,33 +330,68 @@ GO
    NHÓM 4 – BUG, BÌNH LUẬN, TỆP ĐÍNH KÈM, THÔNG BÁO, NHẬT KÝ
    ===================================================================== */
 
--- 17. Bug (mỗi Bug gắn với một Task)
+-- 17. Bug (Task liên quan là tùy chọn)
 CREATE TABLE dbo.Bug (
     BugId        BIGINT IDENTITY(1,1) NOT NULL,
-    TaskId       BIGINT        NOT NULL,
+    ProjectId    BIGINT        NOT NULL,
+    TaskId       BIGINT        NULL,
     ReporterId   BIGINT        NOT NULL,
     AssigneeId   BIGINT        NULL,
     Title        NVARCHAR(255) NOT NULL,
-    Description  NVARCHAR(MAX) NOT NULL,                  -- bước tái hiện
+    Description  NVARCHAR(MAX) NOT NULL,
     Environment  NVARCHAR(500) NULL,
+    DueDate      DATE          NULL,
     Severity     VARCHAR(10)   NOT NULL,
     Priority     VARCHAR(20)   NOT NULL CONSTRAINT DF_Bug_Priority DEFAULT 'MEDIUM',
-    Status       VARCHAR(20)   NOT NULL CONSTRAINT DF_Bug_Status DEFAULT 'OPEN',
+    Status       VARCHAR(20)   NOT NULL CONSTRAINT DF_Bug_Status DEFAULT 'NEW',
     CreatedAt    DATETIME2(0)  NOT NULL CONSTRAINT DF_Bug_CreatedAt DEFAULT GETDATE(),   -- (bổ sung)
     UpdatedAt    DATETIME2(0)  NULL,
     ResolvedAt   DATETIME2(0)  NULL,
     CONSTRAINT PK_Bug           PRIMARY KEY (BugId),
-    CONSTRAINT FK_Bug_Task      FOREIGN KEY (TaskId)     REFERENCES dbo.Task(TaskId) ON DELETE CASCADE,
+    CONSTRAINT FK_Bug_Project   FOREIGN KEY (ProjectId)  REFERENCES dbo.Project(ProjectId),
+    CONSTRAINT FK_Bug_Task      FOREIGN KEY (TaskId)     REFERENCES dbo.Task(TaskId) ON DELETE SET NULL,
     CONSTRAINT FK_Bug_Reporter  FOREIGN KEY (ReporterId) REFERENCES dbo.[User](UserId),
     CONSTRAINT FK_Bug_Assignee  FOREIGN KEY (AssigneeId) REFERENCES dbo.[User](UserId),
     CONSTRAINT CK_Bug_Severity  CHECK (Severity IN ('TRIVIAL','MINOR','MAJOR','BLOCKER')),
     CONSTRAINT CK_Bug_Priority  CHECK (Priority IN ('LOW','MEDIUM','HIGH','CRITICAL')),
-    CONSTRAINT CK_Bug_Status    CHECK (Status IN ('OPEN','IN_PROGRESS','RESOLVED','CLOSED','REOPENED')),
+    CONSTRAINT CK_Bug_Status    CHECK (Status IN ('NEW','IN_PROGRESS','RESOLVED','CLOSED')),
     CONSTRAINT CK_Bug_Title     CHECK (LEN(LTRIM(RTRIM(Title))) > 0)
 );
 CREATE INDEX IX_Bug_Task     ON dbo.Bug(TaskId);
+CREATE INDEX IX_Bug_Project  ON dbo.Bug(ProjectId);
 CREATE INDEX IX_Bug_Filter   ON dbo.Bug(Status, Severity) INCLUDE (TaskId, AssigneeId);
 CREATE INDEX IX_Bug_Assignee ON dbo.Bug(AssigneeId) WHERE AssigneeId IS NOT NULL;
+GO
+
+CREATE TABLE dbo.BugAttachment (
+    BugAttachmentId BIGINT IDENTITY(1,1) NOT NULL,
+    BugId           BIGINT        NOT NULL,
+    FileName        NVARCHAR(255) NOT NULL,
+    FilePath        VARCHAR(500)  NOT NULL,
+    FileSize        BIGINT        NOT NULL,
+    UploadedBy      BIGINT        NOT NULL,
+    UploadedAt      DATETIME2(0)  NOT NULL CONSTRAINT DF_BugAttachment_UploadedAt DEFAULT GETDATE(),
+    CONSTRAINT PK_BugAttachment PRIMARY KEY (BugAttachmentId),
+    CONSTRAINT FK_BugAttachment_Bug FOREIGN KEY (BugId) REFERENCES dbo.Bug(BugId) ON DELETE CASCADE,
+    CONSTRAINT FK_BugAttachment_User FOREIGN KEY (UploadedBy) REFERENCES dbo.[User](UserId)
+);
+CREATE INDEX IX_BugAttachment_Bug ON dbo.BugAttachment(BugId, UploadedAt DESC);
+GO
+
+CREATE TABLE dbo.BugComment (
+    BugCommentId BIGINT IDENTITY(1,1) NOT NULL,
+    BugId BIGINT NOT NULL,
+    UserId BIGINT NOT NULL,
+    Content NVARCHAR(MAX) NOT NULL,
+    CreatedAt DATETIME2(0) NOT NULL CONSTRAINT DF_BugComment_CreatedAt DEFAULT GETDATE(),
+    UpdatedAt DATETIME2(0) NULL,
+    CONSTRAINT PK_BugComment PRIMARY KEY (BugCommentId),
+    CONSTRAINT FK_BugComment_Bug FOREIGN KEY (BugId) REFERENCES dbo.Bug(BugId) ON DELETE CASCADE,
+    CONSTRAINT FK_BugComment_User FOREIGN KEY (UserId) REFERENCES dbo.[User](UserId),
+    CONSTRAINT CK_BugComment_Content CHECK (LEN(LTRIM(RTRIM(Content))) BETWEEN 1 AND 5000)
+);
+CREATE INDEX IX_BugComment_Bug_Created ON dbo.BugComment(BugId, CreatedAt DESC, BugCommentId DESC);
+CREATE INDEX IX_BugComment_User ON dbo.BugComment(UserId);
 GO
 
 -- 18. Comment (người dùng chỉ sửa/xóa bình luận của mình – kiểm tra ở tầng ứng dụng)

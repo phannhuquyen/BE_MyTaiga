@@ -535,6 +535,37 @@
       }
     },
     "/api/v1/projects/{projectId}/bugs": {
+      "post": {
+        "tags": [
+          "Bugs"
+        ],
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BugCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created"
+          }
+        }
+      },
       "get": {
         "tags": [
           "Bugs"
@@ -1318,6 +1349,31 @@
             "description": "OK"
           }
         }
+      }
+    },
+    "/api/v1/bugs/{bugId}/comments": {
+      "get": {
+        "tags": ["BugComments"],
+        "parameters": [
+          {"name": "bugId", "in": "path", "required": true, "schema": {"type": "integer", "format": "int64"}},
+          {"name": "page", "in": "query", "schema": {"minimum": 1, "type": "integer", "format": "int32", "default": 1}},
+          {"name": "pageSize", "in": "query", "schema": {"maximum": 100, "minimum": 1, "type": "integer", "format": "int32", "default": 20}}
+        ],
+        "responses": {"200": {"description": "OK"}}
+      },
+      "post": {
+        "tags": ["BugComments"],
+        "parameters": [
+          {"name": "bugId", "in": "path", "required": true, "schema": {"type": "integer", "format": "int64"}}
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {"schema": {"$ref": "#/components/schemas/BugCommentRequest"}},
+            "text/json": {"schema": {"$ref": "#/components/schemas/BugCommentRequest"}},
+            "application/*+json": {"schema": {"$ref": "#/components/schemas/BugCommentRequest"}}
+          }
+        },
+        "responses": {"201": {"description": "Created"}}
       }
     },
     "/api/v1/tasks/{taskId}/comments": {
@@ -3151,6 +3207,19 @@
         }
       }
     },
+    "/api/v1/projects/{projectId}/reopen": {
+      "patch": {
+        "tags": ["Projects"],
+        "parameters": [
+          {"name": "projectId", "in": "path", "required": true, "schema": {"type": "integer", "format": "int64"}}
+        ],
+        "responses": {
+          "200": {"description": "Project reopened"},
+          "403": {"description": "Only project Manager or system Admin can reopen"},
+          "409": {"description": "Project is not CLOSED"}
+        }
+      }
+    },
     "/api/v1/projects/{projectId}/close": {
       "patch": {
         "tags": [
@@ -4726,7 +4795,8 @@
             "maximum": 9223372036854776000,
             "minimum": 1,
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "nullable": true
           },
           "title": {
             "maxLength": 255,
@@ -4766,6 +4836,11 @@
           }
         }
       },
+      "BugCommentRequest": {
+        "required": ["content"],
+        "type": "object",
+        "properties": {"content": {"maxLength": 5000, "minLength": 1, "type": "string"}}
+      },
       "BugStatusRequest": {
         "required": [
           "status"
@@ -4773,7 +4848,7 @@
         "type": "object",
         "properties": {
           "status": {
-            "pattern": "^(OPEN|IN_PROGRESS|RESOLVED|CLOSED|REOPENED)$",
+            "pattern": "^(NEW|IN_PROGRESS|RESOLVED|CLOSED)$",
             "type": "string"
           }
         }

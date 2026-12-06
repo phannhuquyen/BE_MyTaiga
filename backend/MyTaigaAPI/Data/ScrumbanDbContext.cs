@@ -23,6 +23,10 @@ public partial class ScrumbanDbContext : DbContext
 
     public virtual DbSet<Bug> Bugs { get; set; }
 
+    public virtual DbSet<BugAttachment> BugAttachments { get; set; }
+
+    public virtual DbSet<BugComment> BugComments { get; set; }
+
     public virtual DbSet<ChatParticipant> ChatParticipants { get; set; }
 
     public virtual DbSet<ChatRoom> ChatRooms { get; set; }
@@ -172,6 +176,8 @@ public partial class ScrumbanDbContext : DbContext
 
             entity.HasIndex(e => e.TaskId, "IX_Bug_Task");
 
+            entity.HasIndex(e => e.ProjectId, "IX_Bug_Project");
+
             entity.Property(e => e.CreatedAt)
                 .HasPrecision(0)
                 .HasDefaultValueSql("(getdate())");
@@ -187,9 +193,10 @@ public partial class ScrumbanDbContext : DbContext
             entity.Property(e => e.Status)
                 .HasMaxLength(20)
                 .IsUnicode(false)
-                .HasDefaultValue("OPEN");
+                .HasDefaultValue("NEW");
             entity.Property(e => e.Title).HasMaxLength(255);
             entity.Property(e => e.UpdatedAt).HasPrecision(0);
+            entity.Property(e => e.DueDate).HasColumnType("date");
 
             entity.HasOne(d => d.Assignee).WithMany(p => p.BugAssignees)
                 .HasForeignKey(d => d.AssigneeId)
@@ -200,9 +207,44 @@ public partial class ScrumbanDbContext : DbContext
                 .OnDelete(DeleteBehavior.ClientSetNull)
                 .HasConstraintName("FK_Bug_Reporter");
 
+            entity.HasOne(d => d.Project).WithMany(p => p.Bugs)
+                .HasForeignKey(d => d.ProjectId)
+                .OnDelete(DeleteBehavior.ClientSetNull)
+                .HasConstraintName("FK_Bug_Project");
+
             entity.HasOne(d => d.Task).WithMany(p => p.Bugs)
                 .HasForeignKey(d => d.TaskId)
+                .OnDelete(DeleteBehavior.SetNull)
                 .HasConstraintName("FK_Bug_Task");
+        });
+
+        modelBuilder.Entity<BugAttachment>(entity =>
+        {
+            entity.ToTable("BugAttachment");
+            entity.HasKey(e => e.BugAttachmentId);
+            entity.HasIndex(e => new { e.BugId, e.UploadedAt }, "IX_BugAttachment_Bug");
+            entity.Property(e => e.FileName).HasMaxLength(255);
+            entity.Property(e => e.FilePath).HasMaxLength(500).IsUnicode(false);
+            entity.Property(e => e.UploadedAt).HasPrecision(0).HasDefaultValueSql("(getdate())");
+            entity.HasOne(e => e.Bug).WithMany(b => b.Attachments).HasForeignKey(e => e.BugId)
+                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("FK_BugAttachment_Bug");
+            entity.HasOne(e => e.UploadedByNavigation).WithMany().HasForeignKey(e => e.UploadedBy)
+                .OnDelete(DeleteBehavior.ClientSetNull).HasConstraintName("FK_BugAttachment_User");
+        });
+
+        modelBuilder.Entity<BugComment>(entity =>
+        {
+            entity.ToTable("BugComment");
+            entity.HasKey(e => e.BugCommentId);
+            entity.HasIndex(e => new { e.BugId, e.CreatedAt, e.BugCommentId }, "IX_BugComment_Bug_Created");
+            entity.HasIndex(e => e.UserId, "IX_BugComment_User");
+            entity.Property(e => e.Content).HasColumnType("nvarchar(max)");
+            entity.Property(e => e.CreatedAt).HasPrecision(0).HasDefaultValueSql("(getdate())");
+            entity.Property(e => e.UpdatedAt).HasPrecision(0);
+            entity.HasOne(e => e.Bug).WithMany(b => b.Comments).HasForeignKey(e => e.BugId)
+                .OnDelete(DeleteBehavior.Cascade).HasConstraintName("FK_BugComment_Bug");
+            entity.HasOne(e => e.User).WithMany().HasForeignKey(e => e.UserId)
+                .OnDelete(DeleteBehavior.ClientSetNull).HasConstraintName("FK_BugComment_User");
         });
 
         modelBuilder.Entity<ChatParticipant>(entity =>

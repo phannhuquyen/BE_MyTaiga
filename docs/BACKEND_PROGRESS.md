@@ -43,3 +43,21 @@ Tổng lượt hồi quy cuối: **693 kiểm tra đạt**, 17 bộ.
 
 Các phần giao diện thu gọn cột/đánh dấu màu/vẽ biểu đồ thuộc frontend. Không quy đổi
 entity/schema có sẵn thành tính năng đã kiểm thử; bằng chứng là script và log liên kết.
+
+## Cập nhật 03/12/2026 — Trạng thái BUG
+
+Thống nhất `OPEN` và `REOPENED` về trạng thái `NEW`; API liệt kê và cập nhật BUG chấp nhận
+`NEW`, `IN_PROGRESS`, `RESOLVED`, `CLOSED`. Chạy `Database/18_BugNewStatus.sql` để chuyển
+các bản ghi cũ sang `NEW` sau `Database/17_BugOptionalTask.sql`.
+
+## Cập nhật 04/12/2026 — Bình luận riêng cho BUG
+
+Thêm `BugComment` và API đọc/phân trang, tạo bình luận theo `BugId`. Bình luận được phân
+quyền theo thành viên project, lưu tác giả và thời điểm, đồng thời ghi ActivityLog riêng;
+không phụ thuộc Task hay bảng `Comment` hiện hữu. Migration: `Database/20_BugComments.sql`.
+
+## Cập nhật 06/12/2026 — Mở lại dự án
+
+Thêm `PATCH /api/v1/projects/{projectId}/reopen`. Quyền được kiểm tra từ DB: Project
+Manager hoặc System Admin; chỉ cho phép `CLOSED` chuyển sang `ACTIVE`. Ghi ActivityLog
+`PROJECT_REOPENED`; không cần migration dữ liệu.

@@ -18,10 +18,12 @@ public class ProjectsController(ScrumbanDbContext db) : ControllerBase
     private ObjectResult Reply(int code, string message, object? data = null) =>
         StatusCode(code, new { success = code < 400, message, data });
 
-    private static object Details(Project p, string? role) => new
+    private static object Details(Project p, string? role, bool isSystemAdmin = false) => new
     {
         p.ProjectId, p.ProjectName, p.Description, p.StartDate, p.EndDate,
         p.Status, p.CreatedBy, projectRole = role,
+        canManageProject = role == "MANAGER",
+        canReopenProject = p.Status == "CLOSED" && (role == "MANAGER" || isSystemAdmin),
         createdAt = DateTime.SpecifyKind(p.CreatedAt, DateTimeKind.Utc),
         updatedAt = p.UpdatedAt.HasValue
             ? DateTime.SpecifyKind(p.UpdatedAt.Value, DateTimeKind.Utc) : (DateTime?)null
@@ -68,8 +70,9 @@ public class ProjectsController(ScrumbanDbContext db) : ControllerBase
     {
         if (status is not null && status != "ACTIVE" && status != "CLOSED")
             return Reply(400, "Trạng thái lọc chỉ nhận ACTIVE hoặc CLOSED.");
+        var isSystemAdmin = await IsSystemAdmin(ct);
         var query = db.Projects.AsNoTracking().Where(p => p.Status != "DELETED" &&
-            (p.CreatedBy == UserId || p.ProjectMembers.Any(m => m.UserId == UserId)));
+            (isSystemAdmin || p.CreatedBy == UserId || p.ProjectMembers.Any(m => m.UserId == UserId)));
         if (!string.IsNullOrWhiteSpace(keyword))
             query = query.Where(p => p.ProjectName.Contains(keyword.Trim()));
         if (status is not null) query = query.Where(p => p.Status == status);
@@ -83,7 +86,7 @@ public class ProjectsController(ScrumbanDbContext db) : ControllerBase
             .ToListAsync(ct);
         return Reply(200, "Lấy danh sách dự án thành công.", new
         {
-            items = rows.Select(x => Details(x.project, x.role)), total, page, pageSize
+            items = rows.Select(x => Details(x.project, x.role, isSystemAdmin)), total, page, pageSize
         });
     }
 
@@ -96,8 +99,9 @@ public class ProjectsController(ScrumbanDbContext db) : ControllerBase
         if (project is null) return Reply(404, "Không tìm thấy dự án.");
         var role = await db.ProjectMembers.Where(m => m.ProjectId == projectId && m.UserId == UserId)
             .Select(m => m.Role.RoleName).SingleOrDefaultAsync(ct);
-        if (role is null) return Reply(403, "Bạn không thuộc dự án này.");
-        return Reply(200, "Lấy chi tiết dự án thành công.", Details(project, role));
+        var isSystemAdmin = await IsSystemAdmin(ct);
+        if (role is null && !isSystemAdmin) return Reply(403, "Bạn không thuộc dự án này.");
+        return Reply(200, "Lấy chi tiết dự án thành công.", Details(project, role, isSystemAdmin));
     }
 
     [HttpPut("{projectId:long}")]
@@ -107,6 +111,41 @@ public class ProjectsController(ScrumbanDbContext db) : ControllerBase
     [HttpPatch("{projectId:long}/close")]
     public Task<IActionResult> Close(long projectId, CancellationToken ct) =>
         Change(projectId, "CLOSE", null, ct);
+
+    [HttpPatch("{projectId:long}/reopen")]
+    public async Task<IActionResult> Reopen(long projectId, CancellationToken ct)
+    {
+        if (projectId <= 0) return Reply(400, "Mã dự án không hợp lệ.");
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var project = await db.Projects.FromSqlInterpolated($"""
+            SELECT * FROM dbo.Project WITH (UPDLOCK, HOLDLOCK) WHERE ProjectId = {projectId}
+            """).SingleOrDefaultAsync(ct);
+        if (project is null || project.Status == "DELETED") return Reply(404, "Không tìm thấy dự án.");
+
+        var role = await db.ProjectMembers.Where(m => m.ProjectId == projectId && m.UserId == UserId && m.RoleScope == "PROJECT")
+            .Select(m => m.Role.RoleName).SingleOrDefaultAsync(ct);
+        var isSystemAdmin = await IsSystemAdmin(ct);
+        if (role != "MANAGER" && !isSystemAdmin)
+            return Reply(403, "Chỉ Manager của dự án hoặc System Admin mới được mở lại dự án.");
+        if (project.Status != "CLOSED") return Reply(409, "Chỉ có thể mở lại dự án đang ở trạng thái CLOSED.");
+
+        project.Status = "ACTIVE";
+        project.UpdatedAt = DateTime.UtcNow;
+        db.ActivityLogs.Add(new ActivityLog
+        {
+            ProjectId = projectId,
+            UserId = UserId,
+            EntityId = projectId,
+            EntityType = "PROJECT",
+            Action = "PROJECT_REOPENED",
+            Description = "Mở lại dự án đã đóng.",
+            CreatedAt = DateTime.UtcNow
+        });
+
+        await db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+        return Reply(200, "Mở lại dự án thành công.", Details(project, role, isSystemAdmin));
+    }
 
     [HttpDelete("{projectId:long}")]
     public Task<IActionResult> Delete(long projectId, CancellationToken ct) =>
@@ -156,4 +195,7 @@ public class ProjectsController(ScrumbanDbContext db) : ControllerBase
 
     private static bool IsDuplicate(DbUpdateException ex) =>
         ex.InnerException is SqlException sql && (sql.Number == 2601 || sql.Number == 2627);
+
+    private Task<bool> IsSystemAdmin(CancellationToken ct) => db.UserRoles.AnyAsync(role =>
+        role.UserId == UserId && role.RoleScope == "SYSTEM" && role.Role.Scope == "SYSTEM" && role.Role.RoleName == "ADMIN", ct);
 }

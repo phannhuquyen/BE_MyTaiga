@@ -110,7 +110,7 @@ public class ResponseEnricher(ScrumbanDbContext db,CloudinaryImages cloud,ChatPr
     async Task<long?> TargetProject(string? type,long? id,CancellationToken ct)=>type switch
     {
         "TASK"=>await db.Tasks.Where(t=>t.TaskId==id).Select(t=>(long?)t.ProjectId).SingleOrDefaultAsync(ct),
-        "BUG"=>await db.Bugs.Where(t=>t.BugId==id).Select(t=>(long?)t.Task.ProjectId).SingleOrDefaultAsync(ct),
+        "BUG"=>await db.Bugs.Where(t=>t.BugId==id).Select(t=>(long?)t.ProjectId).SingleOrDefaultAsync(ct),
         "PROJECT"=>id,
         "COMMENT"=>await db.Comments.Where(t=>t.CommentId==id).Select(t=>(long?)t.Task.ProjectId).SingleOrDefaultAsync(ct),
         "SPRINT"=>await db.Sprints.Where(t=>t.SprintId==id).Select(t=>(long?)t.ProjectId).SingleOrDefaultAsync(ct),
