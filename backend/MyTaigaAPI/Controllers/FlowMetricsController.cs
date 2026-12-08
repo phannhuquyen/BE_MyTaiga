@@ -47,6 +47,73 @@ public class FlowMetricsController(ScrumbanDbContext db) : ControllerBase
         });
     }
 
+    [HttpGet("wip/history")]
+    public async Task<IActionResult> WipHistory(long projectId, [FromQuery] long? sprintId,
+        [FromQuery] DateOnly? from, [FromQuery] DateOnly? to, CancellationToken ct)
+    {
+        var access = await Access(projectId, sprintId, ct); if (access != 200) return Denied(access);
+        var now = DateTime.UtcNow;
+        var today = DateOnly.FromDateTime(now);
+        var first = from ?? today.AddDays(-13);
+        var last = to ?? today;
+        if (first > last || last > today || last.DayNumber - first.DayNumber > 365)
+            return Reply(400, "Khoảng ngày WIP tối đa 366 ngày và không được chọn ngày tương lai.");
+
+        var tasks = await db.Tasks.AsNoTracking().Where(t => t.ProjectId == projectId &&
+                (!sprintId.HasValue || t.SprintId == sprintId))
+            .Select(t => new { t.TaskId, t.Status, t.CreatedAt })
+            .ToListAsync(ct);
+        var taskIds = tasks.Select(t => t.TaskId).ToHashSet();
+        var logs = await db.ActivityLogs.AsNoTracking()
+            .Where(log => log.ProjectId == projectId && log.EntityType == "TASK" &&
+                log.Action == "TASK_MOVED" && log.EntityId.HasValue && taskIds.Contains(log.EntityId.Value) && log.CreatedAt <= now)
+            .Select(log => new { log.ActivityLogId, TaskId = log.EntityId!.Value, log.Description, log.CreatedAt })
+            .OrderBy(log => log.CreatedAt).ThenBy(log => log.ActivityLogId)
+            .ToListAsync(ct);
+
+        var transitions = logs.Select(log =>
+            {
+                var transition = log.Description?.Split(';', 2)[0].Split("->", 2, StringSplitOptions.TrimEntries);
+                return transition is { Length: 2 }
+                    ? new { log.ActivityLogId, log.TaskId, From = transition[0], To = transition[1], log.CreatedAt }
+                    : null;
+            })
+            .Where(log => log is not null)
+            .Select(log => log!)
+            .ToLookup(log => log.TaskId);
+        var coverageStart = logs.Count == 0 ? (DateTime?)null : DateTime.SpecifyKind(logs[0].CreatedAt, DateTimeKind.Utc);
+        var points = new List<object>();
+
+        for (var day = first; day <= last; day = day.AddDays(1))
+        {
+            var snapshotAt = day == today ? now : day.AddDays(1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc).AddTicks(-1);
+            var inProgress = 0;
+            var inReview = 0;
+            foreach (var task in tasks)
+            {
+                if (DateTime.SpecifyKind(task.CreatedAt, DateTimeKind.Utc) > snapshotAt) continue;
+                var status = task.Status;
+                foreach (var move in transitions[task.TaskId].Where(move => move.CreatedAt > snapshotAt)
+                    .OrderByDescending(move => move.CreatedAt).ThenByDescending(move => move.ActivityLogId))
+                {
+                    if (status == move.To) status = move.From;
+                }
+                if (status == "IN_PROGRESS") inProgress++;
+                else if (status == "IN_REVIEW") inReview++;
+            }
+            points.Add(new { date = day.ToString("yyyy-MM-dd"), wip = inProgress + inReview, inProgress, inReview, asOfUtc = snapshotAt });
+        }
+
+        return Reply(200, "Lấy lịch sử WIP thành công.", new
+        {
+            projectId, sprintId, from = first.ToString("yyyy-MM-dd"), to = last.ToString("yyyy-MM-dd"),
+            snapshotTimeZone = "UTC", coverageStartUtc = coverageStart,
+            hasPartialHistory = !coverageStart.HasValue || first.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc) < coverageStart.Value,
+            definition = "WIP là số Task ở IN_PROGRESS hoặc IN_REVIEW tại cuối mỗi ngày UTC; hôm nay dùng thời điểm hiện tại. Lịch sử được tái dựng từ ActivityLog TASK_MOVED.",
+            points
+        });
+    }
+
     private static (DateTime? Start, DateTime? End) Period(DateOnly? from, DateOnly? to, DateTime now)
     {
         var today = DateOnly.FromDateTime(now);
